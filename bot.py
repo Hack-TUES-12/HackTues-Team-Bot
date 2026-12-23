@@ -27,7 +27,7 @@ bot = commands.Bot(command_prefix="!", intents=intents)
 # Subteams. Each one gets its own category.
 groups = ["Координатор", "ПР", "Спонсори", "Дизайн", "ИТ", "Логистика", "Видеа"]
 
-# Channel where the bot is meant to be used. Survives !delete_all_channels.
+# Channel where the bot is meant to be used.
 BOT_CHANNEL = "bot-commands"
 
 # Channels created inside every subteam category.
@@ -135,11 +135,6 @@ def server_plan():
     plan.append((LEGACY_CATEGORY, legacy, True))
 
     return plan
-
-
-def planned_channel_names():
-    """Every channel name the finished server is meant to have."""
-    return {name for _, channels, _ in server_plan() for _, name in channels}
 
 
 async def fetch_roles(guild):
@@ -274,8 +269,7 @@ async def get_or_create_channel(guild, category, kind, name, overwrites):
     if discord.utils.get(category.channels, name=name):
         return False
 
-    # A channel of this name may have survived !delete_all_channels and be
-    # sitting outside any category — adopt it instead of making a duplicate.
+    # A channel of this name may be sitting outside any category — adopt it instead of making a duplicate.
     orphan = discord.utils.get(guild.channels, name=name)
     if orphan is not None and orphan.category is None and not isinstance(orphan, discord.CategoryChannel):
         # Not sync_permissions=True — that reads the parent from the local
@@ -360,7 +354,7 @@ async def init_server(ctx):
             await channel.edit(overwrites=merged)
             print(f"Secured loose channel: {channel.name}")
 
-    # After a full reset the strike channel is gone; the strikes themselves aren't
+    # Roles and categories exist now, so the strike channel can be made
     await bot.get_cog("Strikes").refresh(ctx.guild)
 
     await report(ctx, result)
@@ -460,49 +454,6 @@ async def delete_categories(ctx):
             print(f"Deleted category: {category.name}")
 
     await ctx.send(f"✅ Изтрити {deleted_count} категории.")
-
-
-@bot.command()
-@commands.has_permissions(manage_channels=True)
-async def delete_all_channels(ctx):
-    """
-    Deletes every channel and category, including Discord's defaults.
-    The only survivor is the channel you're typing in — the bot needs somewhere
-    to report back to. !setup cleans that one up at the end.
-    """
-    if not await confirm(ctx, "⚠️ Това трие **ВСИЧКИ** канали и категории, включително тези по подразбиране. Необратимо е."):
-        return False
-
-    deleted = 0
-    for channel in ctx.guild.channels:
-        if channel.id == ctx.channel.id:
-            continue
-        await channel.delete()
-        deleted += 1
-        print(f"Deleted: {channel.name}")
-
-    await ctx.send(f"✅ Изтрити {deleted} канала и категории.")
-    return True
-
-
-@bot.command()
-@commands.has_permissions(manage_roles=True, manage_channels=True)
-async def setup(ctx):
-    """Full reset: wipe everything, then rebuild roles, channels and permissions."""
-    if not await delete_all_channels(ctx):
-        return
-
-    await init_server(ctx)
-
-    # The channel we ran from survived the wipe. If it isn't part of the
-    # finished server, it has no place in it — say goodbye somewhere else first.
-    if ctx.channel.name not in planned_channel_names():
-        target = discord.utils.get(ctx.guild.text_channels, name=BOT_CHANNEL)
-        if target is not None:
-            await target.send(f"✅ Сървърът е готов. Изтривам `{ctx.channel.name}` — вече не ти трябва.")
-            await ctx.channel.delete()
-        else:
-            await ctx.send(f"⚠️ Готово. Изтрий `{ctx.channel.name}` на ръка — не е част от структурата.")
 
 
 if __name__ == "__main__":
