@@ -1,8 +1,8 @@
 """
 Страйк табло — статус канал, който целият екип вижда, но само ботът пише в него.
 
-Таблото е едно съобщение, което се редактира на място. Менторите дават и махат
-страйкове с бутоните под него, а последните промени се виждат най-отдолу.
+В канала винаги има само едно табло. Менторите дават и махат страйкове с бутоните
+под него. При всяка промяна излиза ново табло, за да има известие, а старото се трие.
 """
 
 import asyncio
@@ -315,22 +315,34 @@ class Strikes(commands.Cog):
             self.store.save_board(guild.id, channel.id, None)
         return channel
 
-    async def refresh(self, guild):
-        """Bring the board up to date in place. Posts it if it's gone."""
+    async def refresh(self, guild, headline=None, mention=None):
+        """
+        Bring the board up to date. Quietly in place by default; with a headline
+        it's posted anew, so Discord notifies, and the old one is deleted.
+        """
         async with self.lock:
             channel = await self.ensure_channel(guild)
             if channel is None:
                 return
-            message_id = self.store.board(guild.id)[1]
-            if message_id:
+            old_id = self.store.board(guild.id)[1]
+            if old_id and headline is None:
                 try:
-                    await channel.get_partial_message(message_id).edit(
-                        embed=self.render(guild), view=BoardView(self))
+                    await channel.get_partial_message(old_id).edit(embed=self.render(guild), view=BoardView(self))
                     return
                 except discord.NotFound:
-                    pass
-            message = await channel.send(embed=self.render(guild), view=BoardView(self))
+                    old_id = None
+
+            # New one first: if sending fails, the old board is still there
+            message = await channel.send(
+                content=headline, embed=self.render(guild), view=BoardView(self),
+                allowed_mentions=discord.AllowedMentions(
+                    users=[mention] if mention else False, roles=False, everyone=False))
             self.store.save_board(guild.id, channel.id, message.id)
+            if old_id:
+                try:
+                    await channel.get_partial_message(old_id).delete()
+                except discord.NotFound:
+                    pass
 
     async def clean_up(self, guild):
         """Delete the bot's own older messages, so the board is the only one."""
@@ -366,7 +378,8 @@ class Strikes(commands.Cog):
                 limit = f"вече има {MAX_PER_CATEGORY} страйка" if delta > 0 else "няма страйкове"
                 return f"❌ {name} {limit} в „{CATEGORIES[category]}“."
 
-        await self.refresh(guild)
+        action = "🔴 Нов страйк" if delta > 0 else "✅ Махнат страйк"
+        await self.refresh(guild, headline=f"{action}: {member.mention} · {CATEGORIES[category]}", mention=member)
         return "✅ Записано."
 
     @commands.Cog.listener()
