@@ -4,6 +4,8 @@ from discord.ext import commands
 from dotenv import load_dotenv
 import os
 
+from strikes import Strikes
+
 # Load environment variables from .env file
 load_dotenv()
 
@@ -87,11 +89,18 @@ SECRET_CHANNELS = ["теми"]
 # override the subteam colours for every single member.
 TEAM_ROLE = "Екип"
 
+# Only this role gives strikes. Its members are not on the strike board.
+MENTOR_ROLE = "Ментор"
+
+# Read-only status channel for strikes, inside GENERAL_CATEGORY. The bot makes
+# it by itself on startup — the logic is in strikes.py.
+STRIKES_CHANNEL = "⚠️│страйкове"
+
 # Roles to create. Every role except LEGACY_ROLE is a team role: it grants
 # access to the server and can be tagged. @everyone gets nothing.
 # A colour of None means "no colour" — the role below it decides.
 roles = {
-    "Ментор":      "#e67e22",
+    MENTOR_ROLE:   "#e67e22",
     "Координатор": "#e74c3c",
     "ПР":          "#9b59b6",
     "Спонсори":    "#f1c40f",
@@ -160,12 +169,43 @@ def legacy_overwrites(guild, found):
     return overwrites
 
 
+async def strikes_overwrites(guild):
+    """Whoever sees the team channels sees this one, but only the bot writes."""
+    found = await fetch_roles(guild)
+    if TEAM_ROLE not in found or MENTOR_ROLE not in found:
+        return None
+    read_only = dict(
+        send_messages=False, add_reactions=False, send_messages_in_threads=False,
+        create_public_threads=False, create_private_threads=False,
+    )
+    overwrites = team_overwrites(guild, found)
+    for overwrite in overwrites.values():
+        overwrite.update(**read_only)
+    overwrites[guild.me] = discord.PermissionOverwrite(
+        view_channel=True, send_messages=True, embed_links=True,
+        read_message_history=True, manage_messages=True,
+    )
+    return overwrites
+
+
 async def warn_missing_roles(ctx, found):
     """Returns True if every role exists. Warns in the channel if not."""
     missing = [name for name in roles if name not in found]
     if missing:
         await ctx.send(f"⚠️ Липсват роли: `{', '.join(missing)}` — пусни `!create_roles` първо.")
     return not missing
+
+
+@bot.event
+async def setup_hook():
+    await bot.add_cog(Strikes(
+        bot,
+        channel_name=STRIKES_CHANNEL,
+        category_name=GENERAL_CATEGORY,
+        team_role=TEAM_ROLE,
+        mentor_role=MENTOR_ROLE,
+        overwrites=strikes_overwrites,
+    ))
 
 
 @bot.event
@@ -320,6 +360,9 @@ async def init_server(ctx):
             await channel.edit(overwrites=merged)
             print(f"Secured loose channel: {channel.name}")
 
+    # After a full reset the strike channel is gone; the strikes themselves aren't
+    await bot.get_cog("Strikes").refresh(ctx.guild)
+
     await report(ctx, result)
 
 
@@ -368,6 +411,8 @@ async def apply_permissions(ctx):
             overwrites = team_overwrites(ctx.guild, found)
         await category.edit(overwrites=overwrites)
         for channel in category.channels:
+            if bot.get_cog("Strikes").is_board_channel(channel):
+                continue  # read-only, has its own permissions
             await channel.edit(overwrites=overwrites)
         await protect_secret_channels(ctx.guild, category, found)
         print(f"Applied permissions to: {category.name}")
