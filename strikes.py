@@ -1,8 +1,8 @@
 """
 Страйк табло — статус канал, който целият екип вижда, но само ботът пише в него.
 
-Менторите дават и махат страйкове с бутоните под таблото. Всяка промяна излиза
-като ново съобщение, а таблото се премества най-отдолу, за да е винаги пред очите.
+Таблото е едно съобщение, което се редактира на място. Менторите дават и махат
+страйкове с бутоните под него, а последните промени се виждат най-отдолу.
 """
 
 import asyncio
@@ -29,8 +29,10 @@ DB_PATH = os.path.join(BASE_DIR, "data", "strikes.db")
 # {"<Discord user id>": "Име Фамилия"}. Kept out of git: these are real people.
 NAMES_PATH = os.path.join(BASE_DIR, "names.json")
 
-# Discord allows 25 options in a select and 25 fields in an embed
-MAX_PEOPLE = 25
+# Discord allows 25 fields in an embed, and one is for the recent changes
+MAX_PEOPLE = 24
+# How many recent changes the board lists
+RECENT = 5
 
 
 class StrikeStore:
@@ -80,6 +82,14 @@ class StrikeStore:
                 (guild_id, user_id, category, delta, reason, mentor_id, int(time.time())))
         return self.counts(guild_id).get(user_id, {})
 
+    def recent(self, guild_id, user_ids):
+        """The latest changes for these people, newest first."""
+        marks = ",".join("?" * len(user_ids))
+        return self.db.execute(
+            "SELECT user_id, category, delta, reason, created_at FROM strikes "
+            f"WHERE guild_id = ? AND user_id IN ({marks}) ORDER BY id DESC LIMIT ?",
+            (guild_id, *user_ids, RECENT)).fetchall()
+
     def board(self, guild_id):
         """(channel_id, message_id), or (None, None)."""
         row = self.db.execute(
@@ -127,18 +137,15 @@ def boxes(count):
     return "🔴" * count + "⚪" * (MAX_PER_CATEGORY - count)
 
 
-def sheet(counts, only_given=False):
-    """One person's strikes, one line per category."""
-    lines = [
-        f"{boxes(counts.get(key, 0))}  {name}" for key, name in CATEGORIES.items()
-        if counts.get(key) or not only_given
-    ]
+def sheet(counts):
+    """One person's strikes, one line per category they have any in."""
+    lines = [f"{boxes(counts[key])}  {name}" for key, name in CATEGORIES.items() if counts.get(key)]
     if needs_review(counts):
         lines.append("🚨 **Преразглеждане на членството**")
     return "\n".join(lines)
 
 
-def board_embed(people, counts, names):
+def board_embed(people, counts, names, recent):
     embed = discord.Embed(
         title="⚠️ Страйк табло",
         description=(
@@ -156,27 +163,26 @@ def board_embed(people, counts, names):
     for member in marked:
         name = discord.utils.escape_markdown(names[member.id])
         total = sum(counts[member.id].values())
-        embed.add_field(name=f"{name} · {total}", value=sheet(counts[member.id], only_given=True), inline=False)
+        embed.add_field(name=f"{name} · {total}", value=sheet(counts[member.id]), inline=False)
     if clean:
-        names = " · ".join(discord.utils.escape_markdown(names[m.id]) for m in clean)
-        embed.add_field(name=f"✅ Без страйкове ({len(clean)})", value=names[:1024], inline=False)
+        clean_names = " · ".join(discord.utils.escape_markdown(names[m.id]) for m in clean)
+        embed.add_field(name=f"✅ Без страйкове ({len(clean)})", value=clean_names[:1024], inline=False)
+    if recent:
+        embed.add_field(
+            name="Последни промени", value="\n".join(recent_line(names, *row) for row in recent)[:1024], inline=False)
     embed.set_footer(text="Обновено")
     embed.timestamp = discord.utils.utcnow()
     return embed
 
 
-def change_embed(name, category, delta, reason, mentor, counts):
-    given = delta > 0
-    embed = discord.Embed(
-        title="🔴 Нов страйк" if given else "✅ Махнат страйк",
-        description=f"**{discord.utils.escape_markdown(name)}** · {CATEGORIES[category]}",
-        colour=discord.Colour.red() if given else discord.Colour.green(),
-    )
+def recent_line(names, user_id, category, delta, reason, created_at):
+    name = discord.utils.escape_markdown(names[user_id])
+    line = f"{'🔴' if delta > 0 else '✅ Махнат:'} **{name}** · {CATEGORIES.get(category, category)} · <t:{created_at}:d>"
     if reason:
-        embed.add_field(name="Причина", value=discord.utils.escape_markdown(reason), inline=False)
-    embed.add_field(name="Състояние", value=sheet(counts), inline=False)
-    embed.set_footer(text=f"от {mentor.display_name}")
-    return embed
+        short = " ".join(reason.split())
+        short = short if len(short) <= 80 else short[:79] + "…"
+        line += f"\n-# {discord.utils.escape_markdown(short)}"
+    return line
 
 
 class StrikeModal(discord.ui.Modal):
@@ -323,20 +329,28 @@ class Strikes(commands.Cog):
                     return
                 except discord.NotFound:
                     pass
-            await self.post_board(channel)
+            message = await channel.send(embed=self.render(guild), view=BoardView(self))
+            self.store.save_board(guild.id, channel.id, message.id)
+
+    async def clean_up(self, guild):
+        """Delete the bot's own older messages, so the board is the only one."""
+        channel_id, message_id = self.store.board(guild.id)
+        channel = guild.get_channel(channel_id or 0)
+        if channel is None or message_id is None:
+            return
+        async for message in channel.history(limit=100):
+            if message.author == self.bot.user and message.id != message_id:
+                await message.delete()
 
     def render(self, guild):
         people = self.people(guild)
         ids = {m.id for m in people}
         counts = {uid: c for uid, c in self.store.counts(guild.id).items() if uid in ids}
-        return board_embed(people, counts, self.names(guild))
-
-    async def post_board(self, channel):
-        message = await channel.send(embed=self.render(channel.guild), view=BoardView(self))
-        self.store.save_board(channel.guild.id, channel.id, message.id)
+        recent = self.store.recent(guild.id, list(ids))
+        return board_embed(people, counts, self.names(guild), recent)
 
     async def apply(self, interaction, user_id, category, delta, reason):
-        """Record one change and publish it. Returns the text for the mentor."""
+        """Record one change and update the board. Returns the text for the mentor."""
         guild = interaction.guild
         # Checked again: the role may have been taken away while the form was open
         if not self.is_mentor(interaction.user):
@@ -352,18 +366,7 @@ class Strikes(commands.Cog):
                 limit = f"вече има {MAX_PER_CATEGORY} страйка" if delta > 0 else "няма страйкове"
                 return f"❌ {name} {limit} в „{CATEGORIES[category]}“."
 
-            channel = interaction.channel
-            old_message = self.store.board(guild.id)[1]
-            await channel.send(
-                content=member.mention,
-                embed=change_embed(name, category, delta, reason, interaction.user, counts),
-                allowed_mentions=discord.AllowedMentions(users=[member], roles=False, everyone=False))
-            await self.post_board(channel)
-            if old_message:
-                try:
-                    await channel.get_partial_message(old_message).delete()
-                except discord.NotFound:
-                    pass
+        await self.refresh(guild)
         return "✅ Записано."
 
     @commands.Cog.listener()
@@ -371,6 +374,7 @@ class Strikes(commands.Cog):
         for guild in self.bot.guilds:
             try:
                 await self.refresh(guild)
+                await self.clean_up(guild)
             except discord.Forbidden:
                 print(f"❌ Strikes: missing permissions in {guild.name} — see README, 'Страйк табло'")
 
