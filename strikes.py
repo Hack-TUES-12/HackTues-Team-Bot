@@ -6,6 +6,7 @@
 """
 
 import asyncio
+import json
 import os
 import sqlite3
 import time
@@ -23,7 +24,10 @@ CATEGORIES = {
 MAX_PER_CATEGORY = 3  # this many in one category -> membership review
 REVIEW_TOTAL = 5      # ...or this many altogether
 
-DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "strikes.db")
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+DB_PATH = os.path.join(BASE_DIR, "data", "strikes.db")
+# {"<Discord user id>": "Име Фамилия"}. Kept out of git: these are real people.
+NAMES_PATH = os.path.join(BASE_DIR, "names.json")
 
 # Discord allows 25 options in a select and 25 fields in an embed
 MAX_PEOPLE = 25
@@ -87,6 +91,34 @@ class StrikeStore:
             self.db.execute("INSERT OR REPLACE INTO boards VALUES (?, ?, ?)", (guild_id, channel_id, message_id))
 
 
+def load_names(path=NAMES_PATH):
+    """user id -> full name. Without the file everyone keeps their Discord name."""
+    try:
+        with open(path, encoding="utf-8") as file:
+            return {int(user_id): name for user_id, name in json.load(file).items()}
+    except FileNotFoundError:
+        return {}
+
+
+def short_names(people, full_names):
+    """
+    member id -> name to show. The first name, plus the first letter of the
+    surname when two people share it: "Мария", "Иван П.", "Иван Д."
+    """
+    known = {m.id: full_names[m.id].split() for m in people if m.id in full_names}
+    first_names = [parts[0] for parts in known.values()]
+    result = {}
+    for member in people:
+        parts = known.get(member.id)
+        if parts is None:
+            result[member.id] = member.display_name
+        elif first_names.count(parts[0]) > 1 and len(parts) > 1:
+            result[member.id] = f"{parts[0]} {parts[-1][0]}."
+        else:
+            result[member.id] = parts[0]
+    return result
+
+
 def needs_review(counts):
     return any(n >= MAX_PER_CATEGORY for n in counts.values()) or sum(counts.values()) >= REVIEW_TOTAL
 
@@ -106,7 +138,7 @@ def sheet(counts, only_given=False):
     return "\n".join(lines)
 
 
-def board_embed(people, counts):
+def board_embed(people, counts, names):
     embed = discord.Embed(
         title="⚠️ Страйк табло",
         description=(
@@ -122,22 +154,22 @@ def board_embed(people, counts):
     marked = sorted((m for m in people if m.id in counts), key=lambda m: -sum(counts[m.id].values()))
     clean = [m for m in people if m.id not in counts]
     for member in marked:
-        name = discord.utils.escape_markdown(member.display_name)
+        name = discord.utils.escape_markdown(names[member.id])
         total = sum(counts[member.id].values())
         embed.add_field(name=f"{name} · {total}", value=sheet(counts[member.id], only_given=True), inline=False)
     if clean:
-        names = " · ".join(discord.utils.escape_markdown(m.display_name) for m in clean)
+        names = " · ".join(discord.utils.escape_markdown(names[m.id]) for m in clean)
         embed.add_field(name=f"✅ Без страйкове ({len(clean)})", value=names[:1024], inline=False)
     embed.set_footer(text="Обновено")
     embed.timestamp = discord.utils.utcnow()
     return embed
 
 
-def change_embed(member, category, delta, reason, mentor, counts):
+def change_embed(name, category, delta, reason, mentor, counts):
     given = delta > 0
     embed = discord.Embed(
         title="🔴 Нов страйк" if given else "✅ Махнат страйк",
-        description=f"{member.mention} · **{CATEGORIES[category]}**",
+        description=f"**{discord.utils.escape_markdown(name)}** · {CATEGORIES[category]}",
         colour=discord.Colour.red() if given else discord.Colour.green(),
     )
     if reason:
@@ -148,13 +180,13 @@ def change_embed(member, category, delta, reason, mentor, counts):
 
 
 class StrikeModal(discord.ui.Modal):
-    def __init__(self, cog, people, counts, delta):
+    def __init__(self, cog, people, counts, delta, names):
         super().__init__(title="Дай страйк" if delta > 0 else "Махни страйк")
         self.cog = cog
         self.delta = delta
         self.person = discord.ui.Select(placeholder="Избери човек", options=[
             discord.SelectOption(
-                label=m.display_name, value=str(m.id),
+                label=names[m.id], value=str(m.id),
                 description=f"Общо страйкове: {sum(counts.get(m.id, {}).values())}")
             for m in people
         ])
@@ -213,11 +245,12 @@ class BoardView(discord.ui.View):
             text = "Никой няма страйкове." if delta < 0 else "❌ Няма хора с ролята на екипа."
             await interaction.response.send_message(text, ephemeral=True)
             return
-        await interaction.response.send_modal(StrikeModal(self.cog, people, counts, delta))
+        names = self.cog.names(interaction.guild)
+        await interaction.response.send_modal(StrikeModal(self.cog, people, counts, delta, names))
 
 
 class Strikes(commands.Cog):
-    def __init__(self, bot, *, channel_name, category_name, team_role, mentor_role, overwrites, store=None):
+    def __init__(self, bot, *, channel_name, category_name, team_role, mentor_role, overwrites, store=None, full_names=None):
         """`overwrites` is an async function: guild -> permissions, or None if roles are missing."""
         self.bot = bot
         self.channel_name = channel_name
@@ -226,6 +259,7 @@ class Strikes(commands.Cog):
         self.mentor_role = mentor_role
         self.overwrites = overwrites
         self.store = store or StrikeStore()
+        self.full_names = load_names() if full_names is None else full_names
         self.lock = asyncio.Lock()
 
     async def cog_load(self):
@@ -242,7 +276,11 @@ class Strikes(commands.Cog):
         ]
         if len(team) > MAX_PEOPLE:
             print(f"⚠️ {len(team)} people have the team role, only the first {MAX_PEOPLE} fit on the board")
-        return sorted(team, key=lambda m: m.display_name.casefold())
+        shown = short_names(team, self.full_names)
+        return sorted(team, key=lambda m: shown[m.id].casefold())
+
+    def names(self, guild):
+        return short_names(self.people(guild), self.full_names)
 
     def is_board_channel(self, channel):
         return channel.id == self.store.board(channel.guild.id)[0]
@@ -291,7 +329,7 @@ class Strikes(commands.Cog):
         people = self.people(guild)
         ids = {m.id for m in people}
         counts = {uid: c for uid, c in self.store.counts(guild.id).items() if uid in ids}
-        return board_embed(people, counts)
+        return board_embed(people, counts, self.names(guild))
 
     async def post_board(self, channel):
         message = await channel.send(embed=self.render(channel.guild), view=BoardView(self))
@@ -306,18 +344,19 @@ class Strikes(commands.Cog):
         member = discord.utils.get(self.people(guild), id=user_id)
         if member is None:
             return "❌ Този човек вече не е в екипа."
+        name = self.names(guild)[user_id]
 
         async with self.lock:
             counts = self.store.change(guild.id, user_id, category, delta, reason, interaction.user.id)
             if counts is None:
                 limit = f"вече има {MAX_PER_CATEGORY} страйка" if delta > 0 else "няма страйкове"
-                return f"❌ {member.display_name} {limit} в „{CATEGORIES[category]}“."
+                return f"❌ {name} {limit} в „{CATEGORIES[category]}“."
 
             channel = interaction.channel
             old_message = self.store.board(guild.id)[1]
             await channel.send(
                 content=member.mention,
-                embed=change_embed(member, category, delta, reason, interaction.user, counts),
+                embed=change_embed(name, category, delta, reason, interaction.user, counts),
                 allowed_mentions=discord.AllowedMentions(users=[member], roles=False, everyone=False))
             await self.post_board(channel)
             if old_message:

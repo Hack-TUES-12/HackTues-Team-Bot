@@ -19,6 +19,7 @@ install -d -m 755 "$APP"
 install -d -m 700 -o "$SERVICE" -g "$SERVICE" "$APP/data"
 install -m 644 "$SRC/bot.py" "$SRC/strikes.py" "$SRC/requirements.txt" "$APP/"
 install -m 640 -g "$SERVICE" "$SRC/.env" "$APP/.env"
+[ ! -f "$SRC/names.json" ] || install -m 640 -g "$SERVICE" "$SRC/names.json" "$APP/names.json"
 
 [ -x "$APP/venv/bin/pip" ] || python3 -m venv "$APP/venv"
 "$APP/venv/bin/pip" install -q -r "$APP/requirements.txt"

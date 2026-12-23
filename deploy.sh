@@ -7,7 +7,10 @@ HOST=${1:?"Употреба: ./deploy.sh потребител@адрес"}
 cd "$(dirname "$0")"
 [ -s .env ] || { echo "Няма .env файл." >&2; exit 1; }
 
-DIR=$(tar czf - bot.py strikes.py requirements.txt install.sh .env |
+set -- bot.py strikes.py requirements.txt install.sh .env
+[ ! -f names.json ] || set -- "$@" names.json
+
+DIR=$(tar czf - "$@" |
     ssh "$HOST" 'umask 077; d=$(mktemp -d) && tar xzf - -C "$d" && echo "$d"')
 case $DIR in /*) ;; *) echo "Качването не успя." >&2; exit 1 ;; esac
 
