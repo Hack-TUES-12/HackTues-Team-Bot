@@ -149,9 +149,13 @@ def board_embed(people, counts, names, recent):
     embed = discord.Embed(
         title="⚠️ Страйк табло",
         description=(
-            f"**{MAX_PER_CATEGORY} страйка в една категория** или **общо {REVIEW_TOTAL} от различни категории** → "
-            "преразглежда се членството в екипа и присъствието на срещи.\n"
-            "Страйкове дават и махат само менторите."
+            "**Категории**\n"
+            + "".join(f"{number}. {name}\n" for number, name in enumerate(CATEGORIES.values(), 1))
+            + "\n**Правила**\n"
+            f"- До {MAX_PER_CATEGORY} страйка във всяка категория.\n"
+            f"- При {MAX_PER_CATEGORY} страйка в една категория или общо {REVIEW_TOTAL} от различни се преразглежда "
+            "членството в екипа и присъствието на срещи.\n"
+            "- Страйкове дават и махат само менторите."
         ),
         colour=discord.Colour.red() if counts else discord.Colour.green(),
     )
