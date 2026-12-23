@@ -240,7 +240,7 @@ class Strikes(commands.Cog):
         category = discord.utils.get(guild.categories, name=self.category_name)
         overwrites = await self.overwrites(guild)
         if category is None or overwrites is None:
-            print(f"Strikes: skipping {guild.name} — run !init first (missing roles or category)")
+            print(f"Strikes: skipping {guild.name}: the category or the team and mentor roles are missing")
             return None
 
         # By id first, so renaming the channel in Discord is fine
