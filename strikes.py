@@ -21,6 +21,26 @@ CATEGORIES = {
     "accuracy":   "Точност",
     "quality":    "Качество на работа",
 }
+# What each category means and when it earns a strike, shown above the board
+CATEGORY_RULES = {
+    "deadlines": (
+        "Оценява способността на члена на екипа да изпълнява възложените задачи в предварително договорените "
+        "срокове. Страйк се получава при неспазване на срок без предварително уведомяване и основателна причина."
+    ),
+    "attendance": (
+        "Оценява редовното присъствие на задължителни срещи, обучения и други организационни дейности. Страйк се "
+        "получава при отсъствие без основателна причина или предварително уведомяване."
+    ),
+    "accuracy": (
+        "Оценява спазването на предварително уговорените часове за срещи, обучения и организационни дейности. "
+        "Страйк се получава при неоправдано закъснение или преждевременно напускане без предварителна уговорка."
+    ),
+    "quality": (
+        "Оценява пълнотата, прецизността и съответствието на изпълнените задачи с поставените изисквания. Страйк се "
+        "получава при небрежно, непълно или незадоволително изпълнение на задача, когато са предоставени ясни "
+        "инструкции и необходимите условия за нейното изпълнение."
+    ),
+}
 MAX_PER_CATEGORY = 3  # this many in one category -> membership review
 REVIEW_TOTAL = 5      # ...or this many altogether
 
@@ -145,18 +165,25 @@ def sheet(counts):
     return "\n".join(lines)
 
 
-def board_embed(people, counts, names, recent):
+def rules_embed():
     embed = discord.Embed(
-        title="⚠️ Страйк табло",
+        title="📋 Правила",
         description=(
-            "**Категории**\n"
-            + "".join(f"{number}. {name}\n" for number, name in enumerate(CATEGORIES.values(), 1))
-            + "\n**Правила**\n"
             f"- До {MAX_PER_CATEGORY} страйка във всяка категория.\n"
             f"- При {MAX_PER_CATEGORY} страйка в една категория или общо {REVIEW_TOTAL} от различни се преразглежда "
             "членството в екипа и присъствието на срещи.\n"
             "- Страйкове дават и махат само менторите."
         ),
+        colour=discord.Colour.blurple(),
+    )
+    for number, (key, name) in enumerate(CATEGORIES.items(), 1):
+        embed.add_field(name=f"{number}. {name}", value=CATEGORY_RULES[key], inline=False)
+    return embed
+
+
+def board_embed(people, counts, names, recent):
+    embed = discord.Embed(
+        title="⚠️ Страйк табло",
         colour=discord.Colour.red() if counts else discord.Colour.green(),
     )
     # Full width, one under the other: side by side they wrap and are hard to read.
@@ -331,14 +358,14 @@ class Strikes(commands.Cog):
             old_id = self.store.board(guild.id)[1]
             if old_id and headline is None:
                 try:
-                    await channel.get_partial_message(old_id).edit(embed=self.render(guild), view=BoardView(self))
+                    await channel.get_partial_message(old_id).edit(embeds=self.render(guild), view=BoardView(self))
                     return
                 except discord.NotFound:
                     old_id = None
 
             # New one first: if sending fails, the old board is still there
             message = await channel.send(
-                content=headline, embed=self.render(guild), view=BoardView(self),
+                content=headline, embeds=self.render(guild), view=BoardView(self),
                 allowed_mentions=mentions or discord.AllowedMentions.none())
             self.store.save_board(guild.id, channel.id, message.id)
             if old_id:
@@ -362,7 +389,7 @@ class Strikes(commands.Cog):
         ids = {m.id for m in people}
         counts = {uid: c for uid, c in self.store.counts(guild.id).items() if uid in ids}
         recent = self.store.recent(guild.id, list(ids))
-        return board_embed(people, counts, self.names(guild), recent)
+        return [rules_embed(), board_embed(people, counts, self.names(guild), recent)]
 
     async def apply(self, interaction, user_id, category, delta, reason):
         """Record one change and update the board. Returns the text for the mentor."""
