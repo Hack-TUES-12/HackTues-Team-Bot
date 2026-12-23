@@ -92,12 +92,15 @@ def needs_review(counts):
 
 
 def boxes(count):
-    return "🟥" * count + "⬜" * (MAX_PER_CATEGORY - count)
+    return "🔴" * count + "⚪" * (MAX_PER_CATEGORY - count)
 
 
-def sheet(counts):
+def sheet(counts, only_given=False):
     """One person's strikes, one line per category."""
-    lines = [f"{boxes(counts.get(key, 0))} {name}" for key, name in CATEGORIES.items()]
+    lines = [
+        f"{boxes(counts.get(key, 0))}  {name}" for key, name in CATEGORIES.items()
+        if counts.get(key) or not only_given
+    ]
     if needs_review(counts):
         lines.append("🚨 **Преразглеждане на членството**")
     return "\n".join(lines)
@@ -113,9 +116,18 @@ def board_embed(people, counts):
         ),
         colour=discord.Colour.red() if counts else discord.Colour.green(),
     )
-    for member in people[:MAX_PEOPLE]:
+    # Full width, one under the other: side by side they wrap and are hard to read.
+    # Only people with strikes get a sheet, the rest share one short list.
+    people = people[:MAX_PEOPLE]
+    marked = sorted((m for m in people if m.id in counts), key=lambda m: -sum(counts[m.id].values()))
+    clean = [m for m in people if m.id not in counts]
+    for member in marked:
         name = discord.utils.escape_markdown(member.display_name)
-        embed.add_field(name=name, value=sheet(counts.get(member.id, {})), inline=True)
+        total = sum(counts[member.id].values())
+        embed.add_field(name=f"{name} · {total}", value=sheet(counts[member.id], only_given=True), inline=False)
+    if clean:
+        names = " · ".join(discord.utils.escape_markdown(m.display_name) for m in clean)
+        embed.add_field(name=f"✅ Без страйкове ({len(clean)})", value=names[:1024], inline=False)
     embed.set_footer(text="Обновено")
     embed.timestamp = discord.utils.utcnow()
     return embed
@@ -124,7 +136,7 @@ def board_embed(people, counts):
 def change_embed(member, category, delta, reason, mentor, counts):
     given = delta > 0
     embed = discord.Embed(
-        title="🟥 Нов страйк" if given else "✅ Махнат страйк",
+        title="🔴 Нов страйк" if given else "✅ Махнат страйк",
         description=f"{member.mention} · **{CATEGORIES[category]}**",
         colour=discord.Colour.red() if given else discord.Colour.green(),
     )
@@ -184,11 +196,11 @@ class BoardView(discord.ui.View):
         await interaction.response.send_message("❌ Само менторите дават и махат страйкове.", ephemeral=True)
         return False
 
-    @discord.ui.button(label="Дай страйк", emoji="➕", style=discord.ButtonStyle.danger, custom_id="strikes:give")
+    @discord.ui.button(label="Дай страйк", style=discord.ButtonStyle.danger, custom_id="strikes:give")
     async def give(self, interaction, button):
         await self.open_modal(interaction, +1)
 
-    @discord.ui.button(label="Махни страйк", emoji="➖", style=discord.ButtonStyle.secondary, custom_id="strikes:remove")
+    @discord.ui.button(label="Махни страйк", style=discord.ButtonStyle.secondary, custom_id="strikes:remove")
     async def remove(self, interaction, button):
         await self.open_modal(interaction, -1)
 
