@@ -1,4 +1,3 @@
-import asyncio
 import discord
 from discord.ext import commands
 from dotenv import load_dotenv
@@ -379,81 +378,6 @@ async def setup_general(ctx):
 async def setup_legacy(ctx):
     """Just the previous team's category."""
     await report(ctx, await build(ctx, [p for p in server_plan() if p[2]]))
-
-
-@bot.command()
-@commands.has_permissions(manage_roles=True, manage_channels=True)
-async def apply_permissions(ctx):
-    """
-    Re-apply the permission model to every existing category and channel.
-    Overwrites set by hand in the Discord UI are replaced.
-    """
-    found = await fetch_roles(ctx.guild)
-    # Bail out rather than deny @everyone with no role left to grant access
-    if not await warn_missing_roles(ctx, found):
-        return
-
-    await ctx.send("⏳ Обхождам всички категории и канали, това отнема малко време...")
-
-    # edit(overwrites=...) REPLACES the channel's overwrites, which is what we
-    # want here: reset everything to the model. Any overwrite you set by hand
-    # in the Discord UI is wiped.
-    for category in ctx.guild.categories:
-        if category.name == LEGACY_CATEGORY:
-            overwrites = legacy_overwrites(ctx.guild, found)
-        else:
-            overwrites = team_overwrites(ctx.guild, found)
-        await category.edit(overwrites=overwrites)
-        for channel in category.channels:
-            if bot.get_cog("Strikes").is_board_channel(channel):
-                continue  # read-only, has its own permissions
-            await channel.edit(overwrites=overwrites)
-        await protect_secret_channels(ctx.guild, category, found)
-        print(f"Applied permissions to: {category.name}")
-
-    # Channels that sit outside any category still need it set directly
-    for channel in ctx.guild.channels:
-        if channel.category is None and not isinstance(channel, discord.CategoryChannel):
-            await channel.edit(overwrites=team_overwrites(ctx.guild, found))
-            print(f"Applied permissions to: {channel.name}")
-
-    await ctx.send("🔒 Готово — само хора с роля виждат каналите.")
-
-
-async def confirm(ctx, prompt):
-    """Ask the user to type 'yes'. Returns False on timeout."""
-    await ctx.send(f"{prompt}\nНапиши `yes` за потвърждение.")
-
-    def check(m):
-        return m.author == ctx.author and m.content.lower() == "yes" and m.channel == ctx.channel
-
-    try:
-        await bot.wait_for("message", timeout=30.0, check=check)
-    except asyncio.TimeoutError:
-        await ctx.send("❌ Отказано — няма потвърждение.")
-        return False
-    return True
-
-
-@bot.command()
-@commands.has_permissions(manage_channels=True)
-async def delete_categories(ctx):
-    """Deletes only the subteam categories."""
-    if not await confirm(ctx, f"⚠️ Сигурен ли си, че искаш да изтриеш тези категории и каналите в тях?\n`{', '.join(groups)}`"):
-        return
-
-    deleted_count = 0
-    for category in ctx.guild.categories:
-        if category.name in groups:
-            # Delete all channels inside the category first
-            for channel in category.channels:
-                await channel.delete()
-            # Now delete the category itself
-            await category.delete()
-            deleted_count += 1
-            print(f"Deleted category: {category.name}")
-
-    await ctx.send(f"✅ Изтрити {deleted_count} категории.")
 
 
 if __name__ == "__main__":
