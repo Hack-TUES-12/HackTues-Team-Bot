@@ -315,7 +315,7 @@ class Strikes(commands.Cog):
             self.store.save_board(guild.id, channel.id, None)
         return channel
 
-    async def refresh(self, guild, headline=None, mention=None):
+    async def refresh(self, guild, headline=None, mentions=None):
         """
         Bring the board up to date. Quietly in place by default; with a headline
         it's posted anew, so Discord notifies, and the old one is deleted.
@@ -335,8 +335,7 @@ class Strikes(commands.Cog):
             # New one first: if sending fails, the old board is still there
             message = await channel.send(
                 content=headline, embed=self.render(guild), view=BoardView(self),
-                allowed_mentions=discord.AllowedMentions(
-                    users=[mention] if mention else False, roles=False, everyone=False))
+                allowed_mentions=mentions or discord.AllowedMentions.none())
             self.store.save_board(guild.id, channel.id, message.id)
             if old_id:
                 try:
@@ -378,8 +377,13 @@ class Strikes(commands.Cog):
                 limit = f"вече има {MAX_PER_CATEGORY} страйка" if delta > 0 else "няма страйкове"
                 return f"❌ {name} {limit} в „{CATEGORIES[category]}“."
 
-        action = "🔴 Нов страйк" if delta > 0 else "✅ Махнат страйк"
-        await self.refresh(guild, headline=f"{action}: {member.mention} · {CATEGORIES[category]}", mention=member)
+        # A new strike pings the whole team, a removed one only the person
+        team = discord.utils.get(guild.roles, name=self.team_role) if delta > 0 else None
+        headline = f"{'🔴 Нов страйк' if delta > 0 else '✅ Махнат страйк'}: {member.mention} · {CATEGORIES[category]}"
+        if team:
+            headline = f"{team.mention} {headline}"
+        await self.refresh(guild, headline=headline, mentions=discord.AllowedMentions(
+            users=[member], roles=[team] if team else False, everyone=False))
         return "✅ Записано."
 
     @commands.Cog.listener()
