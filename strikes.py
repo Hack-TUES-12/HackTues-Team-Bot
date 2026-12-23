@@ -1,7 +1,7 @@
 """
 Страйк табло — статус канал, който целият екип вижда, но само ботът пише в него.
 
-В канала винаги има само едно табло. Менторите дават и махат страйкове с бутоните
+Най-отгоре стоят правилата, а под тях винаги има само едно табло. Менторите дават и махат страйкове с бутоните
 под него. При всяка промяна излиза ново табло, за да има известие, а старото се трие.
 """
 
@@ -78,6 +78,11 @@ class StrikeStore:
                 channel_id INTEGER NOT NULL,
                 message_id INTEGER
             );
+            CREATE TABLE IF NOT EXISTS rules (
+                guild_id INTEGER PRIMARY KEY,
+                channel_id INTEGER NOT NULL,
+                message_id INTEGER NOT NULL
+            );
         """)
 
     def counts(self, guild_id):
@@ -119,6 +124,16 @@ class StrikeStore:
     def save_board(self, guild_id, channel_id, message_id):
         with self.db:
             self.db.execute("INSERT OR REPLACE INTO boards VALUES (?, ?, ?)", (guild_id, channel_id, message_id))
+
+    def rules(self, guild_id):
+        """(channel_id, message_id) of the rules message, or (None, None)."""
+        row = self.db.execute(
+            "SELECT channel_id, message_id FROM rules WHERE guild_id = ?", (guild_id,)).fetchone()
+        return row or (None, None)
+
+    def save_rules(self, guild_id, channel_id, message_id):
+        with self.db:
+            self.db.execute("INSERT OR REPLACE INTO rules VALUES (?, ?, ?)", (guild_id, channel_id, message_id))
 
 
 def load_names(path=NAMES_PATH):
@@ -355,17 +370,19 @@ class Strikes(commands.Cog):
             channel = await self.ensure_channel(guild)
             if channel is None:
                 return
+            rules_are_new = await self.ensure_rules(channel, update=headline is None)
             old_id = self.store.board(guild.id)[1]
-            if old_id and headline is None:
+            # Fresh rules land under the old board, so then the board moves below them
+            if old_id and headline is None and not rules_are_new:
                 try:
-                    await channel.get_partial_message(old_id).edit(embeds=self.render(guild), view=BoardView(self))
+                    await channel.get_partial_message(old_id).edit(embed=self.render(guild), view=BoardView(self))
                     return
                 except discord.NotFound:
                     old_id = None
 
             # New one first: if sending fails, the old board is still there
             message = await channel.send(
-                content=headline, embeds=self.render(guild), view=BoardView(self),
+                content=headline, embed=self.render(guild), view=BoardView(self),
                 allowed_mentions=mentions or discord.AllowedMentions.none())
             self.store.save_board(guild.id, channel.id, message.id)
             if old_id:
@@ -374,14 +391,30 @@ class Strikes(commands.Cog):
                 except discord.NotFound:
                     pass
 
+    async def ensure_rules(self, channel, update):
+        """Keep one rules message above the board. True if it had to be posted."""
+        channel_id, message_id = self.store.rules(channel.guild.id)
+        if channel_id == channel.id:
+            if not update:
+                return False
+            try:
+                await channel.get_partial_message(message_id).edit(embed=rules_embed())
+                return False
+            except discord.NotFound:
+                pass
+        message = await channel.send(embed=rules_embed())
+        self.store.save_rules(channel.guild.id, channel.id, message.id)
+        return True
+
     async def clean_up(self, guild):
-        """Delete the bot's own older messages, so the board is the only one."""
+        """Delete the bot's own older messages, so only the rules and the board stay."""
         channel_id, message_id = self.store.board(guild.id)
         channel = guild.get_channel(channel_id or 0)
         if channel is None or message_id is None:
             return
+        keep = {message_id, self.store.rules(guild.id)[1]}
         async for message in channel.history(limit=100):
-            if message.author == self.bot.user and message.id != message_id:
+            if message.author == self.bot.user and message.id not in keep:
                 await message.delete()
 
     def render(self, guild):
@@ -389,7 +422,7 @@ class Strikes(commands.Cog):
         ids = {m.id for m in people}
         counts = {uid: c for uid, c in self.store.counts(guild.id).items() if uid in ids}
         recent = self.store.recent(guild.id, list(ids))
-        return [rules_embed(), board_embed(people, counts, self.names(guild), recent)]
+        return board_embed(people, counts, self.names(guild), recent)
 
     async def apply(self, interaction, user_id, category, delta, reason):
         """Record one change and update the board. Returns the text for the mentor."""
